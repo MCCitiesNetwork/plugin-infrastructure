@@ -2,22 +2,17 @@ package com.minecraftcitiesnetwork.pluginInfrastructure.modules;
 
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
-import org.spongepowered.configurate.yaml.YamlConfigurationLoader;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
-import java.util.jar.JarEntry;
-import java.util.jar.JarFile;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -120,22 +115,12 @@ public class ModuleLoader {
     }
 
     private Optional<ModuleManifest> extractManifest(@NotNull Path path, @NotNull Logger logger) {
-        try (JarFile jarFile = new JarFile(path.toFile())) {
-            JarEntry manifestEntry = jarFile.getJarEntry("module-manifest.yml");
-            if (manifestEntry == null || manifestEntry.isDirectory()) {
+        try {
+            Optional<ModuleManifest> manifest = ModuleManifest.readFrom(path);
+            if (manifest.isEmpty()) {
                 logger.warning("No module-manifest.yml found in " + path.getFileName());
-                return Optional.empty();
             }
-
-            String contents;
-            try (InputStream in = jarFile.getInputStream(manifestEntry)) {
-                contents = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-            }
-
-            ModuleManifest manifest = YamlConfigurationLoader.builder()
-                    .buildAndLoadString(contents)
-                    .get(ModuleManifest.class);
-            return Optional.ofNullable(manifest);
+            return manifest;
         } catch (IOException e) {
             logger.log(Level.WARNING, "Failed to read module-manifest.yml from " + path.getFileName(), e);
             return Optional.empty();
