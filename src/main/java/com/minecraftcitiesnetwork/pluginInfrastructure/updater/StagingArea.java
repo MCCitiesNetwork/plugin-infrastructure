@@ -69,9 +69,12 @@ final class StagingArea {
 
     /** An empty folder for downloads, on the same disk as the staged modules. */
     @NotNull Path emptyWorkFolder() throws IOException {
-        Path folder = this.updatesDir.resolve(WORK_FOLDER);
-        deleteTree(folder);
-        return Files.createDirectories(folder);
+        deleteWorkFolder();
+        return Files.createDirectories(this.updatesDir.resolve(WORK_FOLDER));
+    }
+
+    void deleteWorkFolder() throws IOException {
+        deleteTree(this.updatesDir.resolve(WORK_FOLDER));
     }
 
     /** True if this version was staged here and Paper has not installed it yet. */
@@ -82,26 +85,34 @@ final class StagingArea {
     }
 
     /**
-     * Moves verified files into place for the next start, replacing an update that is still waiting.
+     * Fails if {@link #stage} could not succeed, so that nothing is downloaded in vain.
      *
-     * @param modules downloaded module jars keyed by module name
-     * @throws IOException if a file cannot be moved, the server's update folder is disabled, or an
-     *                     admin has put their own jar for this plugin there
+     * @throws IOException if the server's update folder is disabled, or an admin has put their own
+     *                     jar for this plugin there
      */
-    void stage(@NotNull ReleaseVersion version, @NotNull Path pluginJar, @NotNull Map<String, Path> modules)
-            throws IOException {
+    void requireStageable() throws IOException {
         if (this.updateFolder == null) {
             throw new IOException("The server's update folder is disabled; set settings.update-folder in bukkit.yml");
         }
-        Files.createDirectories(this.updateFolder);
-        List<Path> replaced = waitingPluginJars();
-        for (Path waiting : replaced) {
+        for (Path waiting : waitingPluginJars()) {
             if (!isOurs(waiting)) {
                 throw new IOException(waiting + " was not put there by the updater; remove it to allow updates");
             }
         }
+    }
+
+    /**
+     * Moves verified files into place for the next start, replacing an update that is still waiting.
+     *
+     * @param modules downloaded module jars keyed by module name
+     * @throws IOException if a file cannot be moved, or for the reasons in {@link #requireStageable}
+     */
+    void stage(@NotNull ReleaseVersion version, @NotNull Path pluginJar, @NotNull Map<String, Path> modules)
+            throws IOException {
+        requireStageable();
+        Files.createDirectories(this.updateFolder);
         // Plugin jar first: an interruption must never leave it waiting without its modules.
-        for (Path waiting : replaced) {
+        for (Path waiting : waitingPluginJars()) {
             Files.delete(waiting);
         }
         for (Path folder : versionFolders().values()) {
@@ -125,7 +136,7 @@ final class StagingArea {
      */
     void applyModules(@NotNull ReleaseVersion running) {
         try {
-            deleteTree(this.updatesDir.resolve(WORK_FOLDER));
+            deleteWorkFolder();
             for (Map.Entry<ReleaseVersion, Path> staged : versionFolders().entrySet()) {
                 boolean finished = staged.getKey().equals(running)
                         ? swapModules(staged.getKey(), staged.getValue())
@@ -219,6 +230,9 @@ final class StagingArea {
     /** Every file Paper would install as an update of this plugin. */
     private @NotNull List<Path> waitingPluginJars() throws IOException {
         List<Path> waiting = new ArrayList<>();
+        if (this.updateFolder == null || !Files.isDirectory(this.updateFolder)) {
+            return waiting;
+        }
         List<Path> files;
         try (Stream<Path> children = Files.list(this.updateFolder)) {
             files = children.filter(Files::isRegularFile).toList();

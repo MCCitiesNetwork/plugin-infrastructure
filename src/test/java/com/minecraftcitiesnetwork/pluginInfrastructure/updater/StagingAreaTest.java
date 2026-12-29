@@ -173,6 +173,16 @@ class StagingAreaTest {
     }
 
     @Test
+    @DisplayName("the plugin jar is placed last, so a failure before it leaves Paper nothing to install")
+    void placesNoPluginJarWhenAModuleCannotBePlaced() throws IOException {
+        Path work = this.area.emptyWorkFolder();
+        Path plugin = TestJars.plugin(work.resolve("p.jar"), "Realty", "2.8.0", "26.1");
+        assertThrows(IOException.class, () -> this.area.stage(V28, plugin, Map.of(CHAT, work.resolve("missing.jar"))));
+        assertEquals(List.of(), names(this.updateFolder));
+        assertFalse(this.area.isStaged(V28));
+    }
+
+    @Test
     void isNotStagedWhenThePluginJarCannotBePlaced() throws IOException {
         Files.writeString(this.updateFolder, "a file where the folder should be");
         assertThrows(IOException.class, () -> stage(V28, CHAT));
