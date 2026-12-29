@@ -32,6 +32,7 @@ already provides it at runtime.
 | Package | Purpose |
 |---------|---------|
 | `com.minecraftcitiesnetwork.pluginInfrastructure.modules` | Load, initialize, reload, and shut down feature modules bundled as jars. |
+| `com.minecraftcitiesnetwork.pluginInfrastructure.updater` | Update a plugin and its modules from its public GitHub releases. |
 | `com.minecraftcitiesnetwork.pluginInfrastructure.sql` | Ordered, versioned SQL schema migrations against a JDBC `DataSource`. |
 | `com.minecraftcitiesnetwork.pluginInfrastructure.configurate` | MiniMessage message store loaded from Configurate, plus `TypeSerializer`s for `Component` and `SimpleDateFormat`. |
 | `com.minecraftcitiesnetwork.pluginInfrastructure.util` | Small stateless helpers: duration parsing, currency and date formatting. |
@@ -94,6 +95,67 @@ lifecycle.reloadAsync("economy"); // refresh one reloadable module's config
 // ...
 lifecycle.stop();                  // shut down all modules
 ```
+
+## Updater
+
+`PluginUpdater` finds new releases of a plugin on its public GitHub repository, and downloads the
+plugin jar together with every module this server has installed. A download applies at the next
+restart: Paper swaps in the plugin jar from its update folder, then the new version swaps in its
+modules before loading them. The updater never restarts the server.
+
+```java
+UpdateSource source = new UpdateSource("MCCitiesNetwork/realty",
+        "realty-paper-{version}-all.jar",
+        Map.of("chat-adapter", "chat-adapter-{version}-all.jar",    // module-name -> file name
+               "query-service", "query-service-{version}.jar"));
+
+updater = new PluginUpdater(this, source, settings.updates(), moduleDir, this::onUpdateStatus);
+updater.applyStagedModules();   // must come before the modules load
+lifecycle.start();
+updater.start();
+// onDisable
+updater.close();
+```
+
+Nest `UpdateSettings` in the plugin's own config:
+
+```yaml
+updates:
+  mode: notify              # off, notify or auto
+  check-interval-hours: 6   # minimum 1
+  pinned-version: ""        # e.g. "2.8.0"; empty means the newest release
+```
+
+| Mode | Scheduled checks | Downloads |
+|------|------------------|-----------|
+| `off` | no | when an admin asks |
+| `notify` (default) | yes | when an admin asks |
+| `auto` | yes | by itself, except over a `-SNAPSHOT` build |
+
+The host adds its own commands and messages: `checkNow()` looks for a release, `stage()` downloads
+it, and `status()` is the last known state, for example to tell an admin who joins. The listener runs
+on the main thread and hears each piece of news once. Futures complete on a background thread.
+
+**Releases must carry every declared file.** `{version}` is the release's version without a leading
+`v`. The plugin jar must have that same version inside, and GitHub must list a SHA-256 for each file.
+A release that lacks a file a server needs is passed over there until it has one, and the log names the
+file. If a release drops a module for good, servers that have it stay behind until its jar is removed.
+Drafts, pre-releases and modules the source does not declare are ignored.
+
+**Pinning.** With `pinned-version` set, only that release is offered. The updater never downgrades, and
+never falls back to another release if the pin is wrong or incomplete. Quote the value: YAML reads an
+unquoted `2.10` as `2.1`. A pin cannot stop an update that is already waiting, because Paper installs
+it before the plugin reads its config; delete the waiting jar from `plugins/update/` as well.
+
+**Rolling back.** Install the old plugin and module jars from GitHub by hand, and pin that version so
+`auto` does not update again. A release that migrated the database may refuse to go back:
+`SchemaMigrator` rejects a database newer than the plugin. Back up the database before using `auto`.
+
+> **`auto` trusts whoever can publish a release.** Their code runs on the server. The SHA-256 check
+> catches damaged downloads, but it comes from GitHub too, so it does not catch a compromised account.
+
+> **Other plugins are not updated.** If a separate plugin must match this one's version, say so in the
+> host's update messages. The first version of a plugin that has the updater is installed by hand.
 
 ## SQL schema migrations
 
