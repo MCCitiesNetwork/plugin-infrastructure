@@ -151,7 +151,7 @@ plugins/update/realty-paper-2.8.0-all.jar                   2. plugin jar, last
 
 The plugin jar is the commit point. If the server stops before step 2, the old version starts with its
 old modules, and the leftovers are removed. The plugin jar must appear in the update folder in one
-step (an atomic move, or for a folder on another disk, copy under a temporary name and then rename).
+step (an atomic move, or for a folder on another disk, copy into a subfolder of it, which Paper ignores, and then rename).
 
 - Staging a newer version replaces one that is still waiting. Remove the older plugin jar first, then
   its modules, so an interruption never leaves a plugin jar without its modules.

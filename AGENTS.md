@@ -75,8 +75,8 @@ outcome that cannot occur.
   opposite order. An interruption then leaves the old plugin with its old modules, never a new plugin
   without its new ones. `applyStagedModules()` must run before `ModuleLifecycleManager.load()`.
 - **Mind where update files wait.** Not under the module folder: `ModuleLoader` walks it recursively and
-  would load them. Nothing temporary in Paper's update folder: Paper opens every file there whatever
-  its extension, and would install a half-finished one it can read.
+  would load them. Nothing temporary directly in Paper's update folder: Paper opens every file there
+  whatever its extension. It does not look into subfolders.
 - **`UpdateSettings.mode` is a `String` on purpose.** YAML reads an unquoted `off` as `false`, which
   fails to load as an enum and takes the host's whole config with it.
 - **`SchemaMigrator` is abstract and dialect-agnostic.** It provides no SQL of its own — subclasses

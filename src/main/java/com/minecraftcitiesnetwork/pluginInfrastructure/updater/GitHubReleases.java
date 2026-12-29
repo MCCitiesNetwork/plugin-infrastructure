@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -25,7 +26,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 
 /** Reads a public repository's releases and downloads their files. Every method blocks. */
@@ -34,6 +34,7 @@ final class GitHubReleases implements AutoCloseable {
     private static final String USER_AGENT = "plugin-infrastructure-updater";
     private static final String SHA256_PREFIX = "sha256:";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration LIST_LIMIT = Duration.ofMinutes(1);
 
     private final URI apiBase;
     private final Duration downloadLimit;
@@ -58,13 +59,18 @@ final class GitHubReleases implements AutoCloseable {
     /** The repository's recent releases, without drafts, pre-releases and tags that are not versions. */
     @NotNull List<Release> list(@NotNull String repository) throws IOException, InterruptedException {
         URI uri = URI.create(this.apiBase + "/repos/" + repository + "/releases?per_page=100");
-        HttpResponse<String> response = this.client.send(
+        HttpResponse<InputStream> response = this.client.send(
                 request(uri).header("Accept", "application/vnd.github+json").build(),
-                HttpResponse.BodyHandlers.ofString());
-        requireOk(response, "the releases of " + repository);
+                HttpResponse.BodyHandlers.ofInputStream());
+        String body;
+        try (InputStream in = response.body()) {
+            requireOk(response, "the releases of " + repository);
+            closeAfter(in, this.downloadLimit.compareTo(LIST_LIMIT) < 0 ? this.downloadLimit : LIST_LIMIT);
+            body = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
         try {
             List<Release> releases = new ArrayList<>();
-            for (JsonElement element : JsonParser.parseString(response.body()).getAsJsonArray()) {
+            for (JsonElement element : JsonParser.parseString(body).getAsJsonArray()) {
                 parseRelease(element.getAsJsonObject()).ifPresent(releases::add);
             }
             return releases;
@@ -113,9 +119,7 @@ final class GitHubReleases implements AutoCloseable {
                 HttpResponse.BodyHandlers.ofInputStream());
         try (InputStream in = response.body(); OutputStream out = Files.newOutputStream(target)) {
             requireOk(response, asset.name());
-            // The request timeout ends with the headers, so a stalled body needs its own limit.
-            Executor atLimit = CompletableFuture.delayedExecutor(this.downloadLimit.toMillis(), TimeUnit.MILLISECONDS);
-            atLimit.execute(() -> closeQuietly(in));
+            closeAfter(in, this.downloadLimit);
 
             byte[] buffer = new byte[16 * 1024];
             long total = 0;
@@ -176,11 +180,14 @@ final class GitHubReleases implements AutoCloseable {
         }
     }
 
-    private static void closeQuietly(@NotNull InputStream in) {
-        try {
-            in.close();
-        } catch (IOException e) {
-            // Only used to abandon a stalled download; the reader reports the failure.
-        }
+    /** Abandons a stalled body. The request timeout ends with the headers, so a body needs its own limit. */
+    private static void closeAfter(@NotNull InputStream in, @NotNull Duration limit) {
+        CompletableFuture.delayedExecutor(limit.toMillis(), TimeUnit.MILLISECONDS).execute(() -> {
+            try {
+                in.close();
+            } catch (IOException e) {
+                // The reader reports the failure.
+            }
+        });
     }
 }

@@ -199,8 +199,6 @@ public final class PluginUpdater implements AutoCloseable {
             logger.warning(unversionedMessage());
             return;
         }
-        this.settings.pin().filter(pin -> this.running.compareTo(pin) > 0)
-                .ifPresent(pin -> logger.info(newerThanPinMessage(pin)));
         this.worker.scheduleWithFixedDelay(this::runScheduledCheck, this.firstCheckDelay.toMillis(),
                 this.settings.checkInterval().toMillis(), TimeUnit.MILLISECONDS);
     }
@@ -310,7 +308,7 @@ public final class PluginUpdater implements AutoCloseable {
             selection.incomplete().forEach(this::reportIncomplete);
             Release release = selection.release();
             if (release != null) {
-                State state = this.staging.isStaged(release.version()) ? State.STAGED : State.AVAILABLE;
+                State state = this.staging.isStaged(release.version(), modules) ? State.STAGED : State.AVAILABLE;
                 return new Check(statusFor(state, release, null), release, modules);
             }
             if (pin != null) {
@@ -319,7 +317,8 @@ public final class PluginUpdater implements AutoCloseable {
                         ? " is not among the recent releases of " + this.source.repository()
                         : " lacks " + String.join(", ", missing)));
             }
-            return new Check(new UpdateStatus(State.UP_TO_DATE, this.host.pluginVersion(), null, null, null),
+            String withdrawn = this.staging.waitingVersion().map(this::stillWaitingMessage).orElse(null);
+            return new Check(new UpdateStatus(State.UP_TO_DATE, this.host.pluginVersion(), null, null, withdrawn),
                     null, modules);
         } catch (IOException | RuntimeException e) {
             return failedCheck("Could not check for updates: " + describe(e));
@@ -441,7 +440,9 @@ public final class PluginUpdater implements AutoCloseable {
                     + "next restart (installed: " + news.installedVersion() + "): " + news.releaseUrl());
             case FAILED -> logger.warning(news.message());
             case UP_TO_DATE, UNKNOWN -> {
-                // Not worth a log line.
+                if (news.message() != null) {
+                    logger.warning(news.message());
+                }
             }
         }
         this.host.mainThread().execute(() -> {
@@ -469,6 +470,12 @@ public final class PluginUpdater implements AutoCloseable {
     private @NotNull String unversionedMessage() {
         return "Cannot look for updates: the installed version '" + this.host.pluginVersion()
                 + "' cannot be compared with a release";
+    }
+
+    private @NotNull String stillWaitingMessage(@NotNull ReleaseVersion version) {
+        return "Version " + version + " is no longer offered but is still waiting, and will be used after the next "
+                + "restart. To prevent that, delete " + this.source.pluginAssetName(version)
+                + " from the server's update folder";
     }
 
     private @NotNull String newerThanPinMessage(@NotNull ReleaseVersion pin) {

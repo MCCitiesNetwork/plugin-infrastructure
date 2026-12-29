@@ -4,8 +4,11 @@ import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -127,15 +130,15 @@ class StagingAreaTest {
         stage(V28, CHAT);
         assertEquals(List.of("realty-paper-2.8.0-all.jar"), names(this.updateFolder));
         assertEquals(List.of("chat-adapter-2.8.0-all.jar"), names(this.updates.resolve("2.8.0")));
-        assertTrue(this.area.isStaged(V28));
-        assertFalse(this.area.isStaged(V29));
+        assertTrue(this.area.isStaged(V28, Set.of()));
+        assertFalse(this.area.isStaged(V29, Set.of()));
     }
 
     @Test
     void marksAnUpdateWithoutModulesToo() throws IOException {
         stage(V28);
         assertTrue(Files.isDirectory(this.updates.resolve("2.8.0")));
-        assertTrue(this.area.isStaged(V28));
+        assertTrue(this.area.isStaged(V28, Set.of()));
     }
 
     @Test
@@ -144,7 +147,7 @@ class StagingAreaTest {
         stage(V29, CHAT);
         assertEquals(List.of("realty-paper-2.9.0-all.jar"), names(this.updateFolder));
         assertFalse(Files.exists(this.updates.resolve("2.8.0")));
-        assertTrue(this.area.isStaged(V29));
+        assertTrue(this.area.isStaged(V29, Set.of()));
     }
 
     @Test
@@ -155,7 +158,7 @@ class StagingAreaTest {
         assertThrows(IOException.class, () -> stage(V28));
         assertEquals(List.of("realty-paper-2.8.0-all.jar"), names(this.updateFolder));
         assertTrue(Arrays.equals(before, Files.readAllBytes(own)));
-        assertFalse(this.area.isStaged(V28));
+        assertFalse(this.area.isStaged(V28, Set.of()));
     }
 
     @Test
@@ -179,14 +182,14 @@ class StagingAreaTest {
         Path plugin = TestJars.plugin(work.resolve("p.jar"), "Realty", "2.8.0", "26.1");
         assertThrows(IOException.class, () -> this.area.stage(V28, plugin, Map.of(CHAT, work.resolve("missing.jar"))));
         assertEquals(List.of(), names(this.updateFolder));
-        assertFalse(this.area.isStaged(V28));
+        assertFalse(this.area.isStaged(V28, Set.of()));
     }
 
     @Test
     void isNotStagedWhenThePluginJarCannotBePlaced() throws IOException {
         Files.writeString(this.updateFolder, "a file where the folder should be");
         assertThrows(IOException.class, () -> stage(V28, CHAT));
-        assertFalse(this.area.isStaged(V28));
+        assertFalse(this.area.isStaged(V28, Set.of()));
     }
 
     // --- applying ---
@@ -239,7 +242,7 @@ class StagingAreaTest {
 
         assertEquals("old", TestJars.marker(this.modules.resolve("chat.jar")));
         assertEquals(List.of("2.8.0"), names(this.updates));
-        assertTrue(this.area.isStaged(V28));
+        assertTrue(this.area.isStaged(V28, Set.of()));
     }
 
     @Test
@@ -278,6 +281,39 @@ class StagingAreaTest {
         assertEquals(List.of("chat-adapter-2.8.0-all.jar", "chat.jar", "query-2.8.0.jar"), names(this.modules));
         assertEquals("old", TestJars.marker(this.modules.resolve("chat.jar")));
         assertTrue(Files.exists(this.updates.resolve("2.8.0/chat-adapter-2.8.0-all.jar")));
+    }
+
+    @Test
+    @DisplayName("a module jar that cannot be read may be the one to update, so the update is kept")
+    void keepsTheUpdateWhenAnInstalledJarCannotBeRead() throws IOException {
+        stage(V28, CHAT);
+        Files.writeString(this.modules.resolve("chat.jar"), "unreadable");
+        this.area.applyModules(V28);
+        assertTrue(this.logged.contains(Level.SEVERE));
+        assertTrue(Files.exists(this.updates.resolve("2.8.0/chat-adapter-2.8.0-all.jar")));
+    }
+
+    @Test
+    void warnsAboutAnInstalledModuleTheUpdateDoesNotContain() throws IOException {
+        stage(V28, CHAT);
+        installed("chat.jar", CHAT, "old");
+        installed("query.jar", "query", "old");
+        this.area.applyModules(V28);
+        assertTrue(this.logged.contains(Level.WARNING));
+        assertEquals(List.of("chat-adapter-2.8.0-all.jar", "query.jar"), names(this.modules));
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS) // Only Windows refuses to delete a file that is open.
+    void appliesModulesEvenWhenLeftoversCannotBeDeleted() throws IOException {
+        stage(V28, CHAT);
+        installed("chat.jar", CHAT, "old");
+        Path leftover = Files.writeString(this.area.emptyWorkFolder().resolve("a.jar"), "x");
+        try (FileInputStream lock = new FileInputStream(leftover.toFile())) {
+            this.area.applyModules(V28);
+        }
+        assertEquals(List.of("chat-adapter-2.8.0-all.jar"), names(this.modules));
+        assertFalse(Files.exists(this.updates.resolve("2.8.0")));
     }
 
     @Test

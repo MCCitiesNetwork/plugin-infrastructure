@@ -48,6 +48,7 @@ class PluginUpdaterTest {
     private final List<UpdateStatus> announced = new CopyOnWriteArrayList<>();
     private final List<PluginUpdater> open = new ArrayList<>();
     private Executor mainThread = Runnable::run;
+    private Duration downloadLimit = Duration.ofSeconds(30);
 
     @BeforeEach
     void setUp() throws IOException {
@@ -71,7 +72,7 @@ class PluginUpdaterTest {
                 new PluginUpdater.Host("Realty", installed, HOST, this.dataFolder, this.updateFolder, "26.3", logger,
                         this.mainThread),
                 SOURCE, new UpdateSettings(mode, 0, pin), this.modules, this.announced::add,
-                new GitHubReleases(this.gitHub.uri(""), Duration.ofSeconds(30)), Duration.ZERO);
+                new GitHubReleases(this.gitHub.uri(""), this.downloadLimit), Duration.ZERO);
         this.open.add(updater);
         return updater;
     }
@@ -221,6 +222,45 @@ class PluginUpdaterTest {
         assertEquals(List.of("realty-paper-2.8.0-all.jar"), names(this.updateFolder));
         assertEquals(List.of("2.8.0"), names(this.dataFolder.resolve("updates")));
         assertEquals("old", TestJars.marker(this.modules.resolve("chat-adapter-2.7.0-all.jar")));
+    }
+
+    @Test
+    @DisplayName("a module installed while an update waits is added to it, so versions never mix")
+    void stagesAgainForAModuleInstalledMeanwhile() throws Exception {
+        Path chat = this.modules.resolve("chat-adapter-2.7.0-all.jar");
+        Files.delete(chat);
+        publish(release("2.8.0"));
+        PluginUpdater updater = updater("2.7.0", "notify", null);
+        assertEquals(State.STAGED, get(updater.stage()).state());
+
+        TestJars.module(chat, CHAT, HOST, "old");
+
+        assertEquals(State.AVAILABLE, get(updater.checkNow()).state());
+        assertEquals(State.STAGED, get(updater.stage()).state());
+        assertEquals(List.of("chat-adapter-2.8.0-all.jar"), names(this.dataFolder.resolve("updates/2.8.0")));
+    }
+
+    @Test
+    @DisplayName("a release withdrawn after it was staged still installs, so the admin is told")
+    void saysThatAWithdrawnReleaseIsStillWaiting() throws Exception {
+        publish(release("2.8.0"));
+        PluginUpdater updater = updater("2.7.0", "notify", null);
+        get(updater.stage());
+        publish(release("2.7.0"));
+        UpdateStatus result = get(updater.checkNow());
+        assertEquals(State.UP_TO_DATE, result.state());
+        assertNotNull(result.message());
+        assertTrue(result.message().contains("2.8.0"), result.message());
+    }
+
+    @Test
+    void keepsWorkingAfterAStalledList() throws Exception {
+        this.gitHub.stall(LIST);
+        this.downloadLimit = Duration.ofMillis(500);
+        PluginUpdater updater = updater("2.7.0", "notify", null);
+        assertEquals(State.FAILED, get(updater.checkNow()).state());
+        publish(release("2.8.0"));
+        assertEquals(State.AVAILABLE, get(updater.checkNow()).state());
     }
 
     @Test

@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.stream.Stream;
@@ -42,6 +43,7 @@ final class StagingArea {
     private final String pluginClass;
     private final UpdateSource source;
     private final Logger logger;
+    private final Set<Path> reportedUnreadable = ConcurrentHashMap.newKeySet();
 
     /** @param updateFolder Paper's update folder, or {@code null} if the server has it disabled */
     StagingArea(
@@ -62,23 +64,53 @@ final class StagingArea {
         this.logger = logger;
     }
 
+    /**
+     * The jars in the module folder.
+     *
+     * @param modules    jars of the modules that the source publishes, keyed by module name
+     * @param unreadable jars that may or may not be such a module
+     */
+    private record InstalledJars(@NotNull Map<String, List<Path>> modules, @NotNull List<Path> unreadable) {
+    }
+
     /** Names of the installed modules that the source publishes. */
     @NotNull Set<String> installedModules() throws IOException {
-        return Set.copyOf(installedModuleJars().keySet());
+        InstalledJars installed = installedJars();
+        for (Path jar : installed.unreadable()) {
+            if (this.reportedUnreadable.add(jar)) {
+                this.logger.warning("Cannot read " + jar + "; if it is a module, it is left out of updates");
+            }
+        }
+        return Set.copyOf(installed.modules().keySet());
     }
 
     /** An empty folder for downloads, on the same disk as the staged modules. */
     @NotNull Path emptyWorkFolder() throws IOException {
-        deleteWorkFolder();
+        deleteTree(this.updatesDir.resolve(WORK_FOLDER));
         return Files.createDirectories(this.updatesDir.resolve(WORK_FOLDER));
     }
 
-    void deleteWorkFolder() throws IOException {
-        deleteTree(this.updatesDir.resolve(WORK_FOLDER));
+    /** Failing to clean up is logged and not thrown, so it cannot turn a finished update into a failure. */
+    void deleteWorkFolder() {
+        cleanUp(this.updatesDir.resolve(WORK_FOLDER));
     }
 
-    /** True if this version was staged here and Paper has not installed it yet. */
-    boolean isStaged(@NotNull ReleaseVersion version) {
+    /**
+     * True if this version waits for the next start with a file for each of these modules. It may
+     * lack one that was installed after it was staged.
+     */
+    boolean isStaged(@NotNull ReleaseVersion version, @NotNull Set<String> modules) {
+        Path folder = this.updatesDir.resolve(version.toString());
+        return isWaiting(version) && modules.stream().allMatch(module ->
+                Files.isRegularFile(folder.resolve(this.source.moduleAssetName(module, version))));
+    }
+
+    /** The version staged here that Paper installs at the next start, if any. */
+    @NotNull Optional<ReleaseVersion> waitingVersion() throws IOException {
+        return versionFolders().keySet().stream().filter(this::isWaiting).findFirst();
+    }
+
+    private boolean isWaiting(@NotNull ReleaseVersion version) {
         return this.updateFolder != null
                 && Files.isDirectory(this.updatesDir.resolve(version.toString()))
                 && Files.isRegularFile(this.updateFolder.resolve(this.source.pluginAssetName(version)));
@@ -123,10 +155,7 @@ final class StagingArea {
         for (Map.Entry<String, Path> module : modules.entrySet()) {
             Files.move(module.getValue(), folder.resolve(this.source.moduleAssetName(module.getKey(), version)));
         }
-        String name = this.source.pluginAssetName(version);
-        // Paper opens every file in its update folder whatever the extension, so a partly copied file
-        // must wait beside the folder and not in it.
-        moveInOneStep(pluginJar, this.updateFolder.resolve(name), this.updateFolder.resolveSibling("." + name + ".tmp"));
+        moveInOneStep(pluginJar, this.updateFolder.resolve(this.source.pluginAssetName(version)));
     }
 
     /**
@@ -136,28 +165,41 @@ final class StagingArea {
      */
     void applyModules(@NotNull ReleaseVersion running) {
         try {
-            deleteWorkFolder();
             for (Map.Entry<ReleaseVersion, Path> staged : versionFolders().entrySet()) {
                 boolean finished = staged.getKey().equals(running)
                         ? swapModules(staged.getKey(), staged.getValue())
-                        : !isStaged(staged.getKey());
+                        : !isWaiting(staged.getKey());
                 if (finished) {
-                    deleteTree(staged.getValue());
+                    cleanUp(staged.getValue());
                 }
             }
+            deleteWorkFolder();
         } catch (IOException | RuntimeException e) {
             this.logger.log(Level.SEVERE, "Could not finish applying an update from " + this.updatesDir, e);
         }
     }
 
     private boolean swapModules(@NotNull ReleaseVersion version, @NotNull Path folder) throws IOException {
-        Map<String, List<Path>> installed = installedModuleJars();
+        InstalledJars installed = installedJars();
         boolean complete = true;
         for (String module : this.source.moduleAssets().keySet()) {
             Path staged = folder.resolve(this.source.moduleAssetName(module, version));
-            List<Path> current = installed.get(module);
-            if (current == null || !Files.isRegularFile(staged)) {
-                continue; // Removed by the admin while the update waited, or never part of it.
+            List<Path> current = installed.modules().get(module);
+            if (!Files.isRegularFile(staged)) {
+                if (current != null) {
+                    this.logger.warning("Module " + module + " was not part of the update to " + version
+                            + ". If its version is older, replace it by hand: " + current);
+                }
+                continue;
+            }
+            if (current == null) {
+                if (!installed.unreadable().isEmpty()) {
+                    complete = false;
+                    this.logger.severe("Could not update module " + module + " to " + version
+                            + ": it may be one of the jars that cannot be read, " + installed.unreadable()
+                            + ". Trying again at the next start");
+                }
+                continue; // Otherwise the admin removed it while the update waited.
             }
             try {
                 swapModule(staged, current);
@@ -190,10 +232,11 @@ final class StagingArea {
         }
     }
 
-    private @NotNull Map<String, List<Path>> installedModuleJars() throws IOException {
+    private @NotNull InstalledJars installedJars() throws IOException {
         Map<String, List<Path>> found = new HashMap<>();
+        List<Path> unreadable = new ArrayList<>();
         if (!Files.isDirectory(this.moduleDir)) {
-            return found;
+            return new InstalledJars(found, unreadable);
         }
         List<Path> jars;
         // Recursive because ModuleLoader is.
@@ -206,13 +249,14 @@ final class StagingArea {
             try {
                 manifest = ModuleManifest.readFrom(jar);
             } catch (IOException e) {
-                continue; // The module loader reports it.
+                unreadable.add(jar);
+                continue;
             }
             manifest.filter(m -> m.expectedPluginClass().equals(this.pluginClass)
                             && this.source.moduleAssets().containsKey(m.moduleName()))
                     .ifPresent(m -> found.computeIfAbsent(m.moduleName(), name -> new ArrayList<>()).add(jar));
         }
-        return found;
+        return new InstalledJars(found, unreadable);
     }
 
     private @NotNull Map<ReleaseVersion, Path> versionFolders() throws IOException {
@@ -254,17 +298,28 @@ final class StagingArea {
                 .anyMatch(version -> waiting.getFileName().toString().equals(this.source.pluginAssetName(version)));
     }
 
-    private static void moveInOneStep(@NotNull Path from, @NotNull Path to, @NotNull Path temporary)
-            throws IOException {
+    private void moveInOneStep(@NotNull Path from, @NotNull Path to) throws IOException {
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {
+            // The update folder is on another disk, so copy to that disk first and rename there. Paper
+            // opens every file directly in the folder, whatever its extension, but no subfolder.
+            Path folder = Files.createDirectories(to.resolveSibling(WORK_FOLDER));
             try {
-                Files.copy(from, temporary, StandardCopyOption.REPLACE_EXISTING);
-                Files.move(temporary, to, StandardCopyOption.ATOMIC_MOVE);
+                Path copy = folder.resolve(to.getFileName());
+                Files.copy(from, copy, StandardCopyOption.REPLACE_EXISTING);
+                Files.move(copy, to, StandardCopyOption.ATOMIC_MOVE);
             } finally {
-                Files.deleteIfExists(temporary);
+                cleanUp(folder);
             }
+        }
+    }
+
+    private void cleanUp(@NotNull Path folder) {
+        try {
+            deleteTree(folder);
+        } catch (IOException e) {
+            this.logger.log(Level.WARNING, "Could not delete " + folder, e);
         }
     }
 

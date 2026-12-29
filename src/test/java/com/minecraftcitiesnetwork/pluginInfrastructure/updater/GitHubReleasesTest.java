@@ -113,6 +113,16 @@ class GitHubReleasesTest {
     }
 
     @Test
+    @DisplayName("a release list that stalls after its headers fails at the limit instead of hanging")
+    void givesUpOnAStalledList() {
+        this.gitHub.stall(LIST);
+        try (GitHubReleases impatient = new GitHubReleases(this.gitHub.uri(""), Duration.ofMillis(500))) {
+            assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertThrows(IOException.class, () -> impatient.list("o/r")));
+        }
+    }
+
+    @Test
     void downloadsAVerifiedFileThroughARedirect() throws Exception {
         this.gitHub.serve("/real.jar", 200, BODY);
         this.gitHub.on("/a.jar", exchange -> {

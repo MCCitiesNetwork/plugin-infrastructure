@@ -132,6 +132,9 @@ updates:
 | `notify` (default) | yes | when an admin asks |
 | `auto` | yes | by itself, except over a `-SNAPSHOT` build |
 
+Downloading needs Paper's update folder, which is on unless `settings.update-folder` in `bukkit.yml` is
+blank.
+
 The host adds its own commands and messages: `checkNow()` looks for a release, `stage()` downloads
 it, and `status()` is the last known state, for example to tell an admin who joins. The listener runs
 on the main thread and hears each piece of news once. Futures complete on a background thread.
