@@ -80,18 +80,35 @@ Config, nested by each plugin in its own `settings.yml`:
 updates:
   mode: notify
   check-interval-hours: 6   # minimum 1
+  pinned-version: ""        # e.g. "2.8.0"; empty means the newest release
 ```
 
 Checking starts in the background soon after enable, then repeats at the interval. The repository is
-fixed in the plugin's code, not in config. **(call)** Mode and interval are read at startup only;
+fixed in the plugin's code, not in config. **(call)** All settings are read at startup only;
 changing them needs a restart. **(call)**
 
 In `off`, no scheduled check runs, but the check and download commands still work. An update already
 waiting is still applied. **(call)**
 
+### Pinning a version
+
+Added at the user's request after approval; the details below are the author's calls.
+
+- With `pinned-version` set, that release is the only one offered or downloaded, in every mode. Newer
+  releases are not announced.
+- Running the pinned version counts as up to date. An older running version updates to the pin.
+- It never downgrades: a server already newer than the pin stays as it is, and the log says so.
+- If the pin is not a version, is not among the listed releases, or is incomplete, nothing is
+  updated and the reason is reported. It never falls back to another release.
+- Quote the value. YAML reads an unquoted `2.10` as the number 2.1.
+- A pin cannot stop an update that is already waiting: Paper installs it before the plugin reads its
+  config. Delete the waiting jar from `plugins/update/` as well. The README must say this.
+- After a bad update, reinstalling the old jars and pinning their version keeps `auto` from updating
+  again.
+
 ### Choosing a release
 
-1. List the repository's recent releases (one page of 30). Ignore drafts, pre-releases, and tags that
+1. List the repository's recent releases (one page of 100). Ignore drafts, pre-releases, and tags that
    are not versions. A leading `v` is accepted.
 2. Keep versions newer than the running plugin. Versions compare numerically, part by part; a missing
    part counts as 0. A version with a `-` suffix sorts below the same version without one.
@@ -254,6 +271,7 @@ The first version containing the updater must be installed by hand.
 In this library, against a local HTTP server and temporary folders:
 
 - Version ordering, `v` prefixes, snapshots and unparseable tags.
+- Pinning: older, equal and newer than the running version, missing, incomplete and invalid pins.
 - Release choice: incomplete newest release, missing digest, pre-release, third-party module present.
 - Rejection of a wrong hash, size, plugin name, plugin version, `api-version` or module name, with the
   installed files untouched.

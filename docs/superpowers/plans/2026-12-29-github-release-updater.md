@@ -63,10 +63,13 @@ final class ReleaseVersion implements Comparable<ReleaseVersion> {
     String toString();                                    // without the leading v
 }
 public enum UpdateMode { OFF, NOTIFY, AUTO }
-@ConfigSerializable public record UpdateSettings(@Nullable String mode, int checkIntervalHours) {
+@ConfigSerializable public record UpdateSettings(@Nullable String mode, int checkIntervalHours,
+                                                    @Nullable String pinnedVersion) {
     public UpdateMode updateMode();   // null or unknown -> NOTIFY; "off" or "false" -> OFF
     boolean hasUnknownMode();         // lets the updater log a warning
     public Duration checkInterval();  // 0 (missing) -> 6h; negative -> 1h
+    boolean isPinned();               // false when null or blank
+    Optional<ReleaseVersion> pin();   // empty when not pinned or not a version
 }
 public record UpdateSource(String repository, String pluginAsset, Map<String, String> moduleAssets) {
     String pluginAssetName(ReleaseVersion v);
@@ -82,7 +85,7 @@ public record UpdateStatus(State state, String installedVersion, @Nullable Strin
 
 - [ ] **Step 1: Write the failing tests**
   - `ReleaseVersion`: `v1.5.0` prints `1.5.0`; `1.10.0 > 1.9.9`; `2.0` compares equal to `2.0.0` and is `equals`, with equal hash codes; `2.7.1-SNAPSHOT < 2.7.1` and `> 2.7.0`; `isSnapshot()` true only for the snapshot; empty results for `latest`, `""`, `1..2`, `1.0/../../x`, `99999999999999999999.0`.
-  - `UpdateSettings`, loaded through `YamlConfigurationLoader` so the real YAML types are exercised: `mode: off` and `mode: 'off'` give `OFF`; `mode: AUTO` gives `AUTO`; `{}` gives `NOTIFY` and 6 hours; `mode: sometimes` gives `NOTIFY` with `hasUnknownMode()` true; interval `-3` gives 1 hour.
+  - `UpdateSettings`, loaded through `YamlConfigurationLoader` so the real YAML types are exercised: `mode: off` and `mode: 'off'` give `OFF`; `mode: AUTO` gives `AUTO`; `{}` gives `NOTIFY` and 6 hours; `mode: sometimes` gives `NOTIFY` with `hasUnknownMode()` true; interval `-3` gives 1 hour; a missing or blank `pinned-version` is not pinned, `"v2.8.0"` pins 2.8.0, and `newest` is pinned with an empty `pin()`.
   - `UpdateSource`: `realty-paper-{version}-all.jar` with 2.8.0 gives `realty-paper-2.8.0-all.jar`. `IllegalArgumentException` for repository `realty`, a pattern without `{version}`, one not ending `.jar`, and one containing `/` or `\`.
 - [ ] **Step 2: Run** `./gradlew test --tests '*updater*'`. Expected: compilation failure.
 - [ ] **Step 3: Implement the types.** Reject numeric parts longer than 9 digits. Case folding uses `Locale.ROOT`.
@@ -113,7 +116,7 @@ final class GitHubReleases implements AutoCloseable {
 ```
 
 - [ ] **Step 1: Write the failing tests**
-  - `list` requests `/repos/o/r/releases?per_page=30` with a `User-Agent` of `plugin-infrastructure-updater`; returns version, `html_url` and assets; strips the `sha256:` prefix; a null digest or another algorithm gives null `sha256`; drafts, pre-releases and tag `nightly` are left out.
+  - `list` requests `/repos/o/r/releases?per_page=100` with a `User-Agent` of `plugin-infrastructure-updater`; returns version, `html_url` and assets; strips the `sha256:` prefix; a null digest or another algorithm gives null `sha256`; drafts, pre-releases and tag `nightly` are left out.
   - `list` throws `IOException` for status 403 and 500 (message contains the status), an HTML body, and a JSON object where an array is expected.
   - `download` writes the exact bytes, and follows a redirect.
   - `download` throws `IOException` and leaves no target file for: a wrong hash, a short body, a body longer than `size`, and status 404.
@@ -138,17 +141,18 @@ final class GitHubReleases implements AutoCloseable {
 final class ReleaseSelector {
     record Selection(@Nullable Release release, Map<ReleaseVersion, List<String>> incomplete) {}
     static Selection select(List<Release> releases, ReleaseVersion running, UpdateSource source,
-                            Set<String> installedModules);
+                            Set<String> installedModules, @Nullable ReleaseVersion pin);
 }
 ```
 
-`incomplete` maps each newer release that was passed over to its missing file names, newest first.
+`incomplete` maps each newer release that was passed over to its missing file names, newest first. With a pin, only that version is considered, and only if it is newer than `running`.
 
 - [ ] **Step 1: Write the failing tests**, with running version 2.7.0
   - Picks 2.9.0 from an unordered 2.8.0, 2.9.0, 2.6.0. Picks nothing when only 2.7.0 and older exist.
   - 2.9.0 without the plugin jar: picks 2.8.0, and `incomplete` is `{2.9.0=[realty-paper-2.9.0-all.jar]}`.
   - An asset with a null `sha256` counts as missing.
   - A missing `chat-adapter` jar matters only when `chat-adapter` is installed.
+  - Pin 2.8.0 with 2.9.0 available picks 2.8.0. Pins 2.7.0 and 2.6.0 pick nothing. An incomplete 2.8.0 pin picks nothing and is the only entry in `incomplete`.
   - Installed module `third-party`, absent from the source, has no effect.
 - [ ] **Step 2: Run** `./gradlew test --tests '*ReleaseSelectorTest'`. Expected: compilation failure.
 - [ ] **Step 3: Implement `select`.**
@@ -266,6 +270,7 @@ Decisions:
 - The listener and log get a status only when its state and new version differ from the last announced, and a failure only when its message differs from the last failure. A successful check clears the last failure.
 - An incomplete newer release is logged once per version. An unknown mode is logged once by `start()`.
 - An unparseable running version: `start()` warns and schedules nothing; `checkNow()` and `stage()` return `FAILED`.
+- Pinned: running the pin is `UP_TO_DATE`; running something newer is `UP_TO_DATE` with a message, logged once by `start()`. An invalid pin, one not in the list, or an incomplete one is `FAILED` naming the pin; an invalid pin makes no request.
 - A blank `Server#getUpdateFolder()` becomes a null update folder. The main-thread executor uses the plugin's scheduler and drops the task if the plugin is disabled.
 - `close()` stops the thread, closes `GitHubReleases`, waits at most 2 seconds, and completes outstanding futures with `CancellationException`. Calls after it return such a future. The listener re-checks the closed flag on the main thread.
 
@@ -276,6 +281,7 @@ Decisions:
   - `stage()` ends `STAGED` with both files in place; calling it again downloads nothing.
   - Rejected with nothing staged and installed modules untouched: wrong plugin name, wrong plugin version, api-version newer than the server, wrong module name, wrong module host class.
   - Auto: `start()` with a zero first delay ends `STAGED` with exactly one callback. Running `2.7.1-SNAPSHOT` ends `AVAILABLE` with no download.
+  - Pinned to 2.8.0 with 2.9.0 available: `stage()` stages 2.8.0. Pinned to 2.7.0 while running it: `UP_TO_DATE`, no callback about 2.8.0. Pinned to 2.6.0: `UP_TO_DATE` with a message and nothing staged. Pinned to `newest` or to an absent 3.0.0: `FAILED`, nothing staged.
   - Off: `start()` makes no request; `checkNow()` still works.
   - Running version `dev-build`: `checkNow()` gives `FAILED` and makes no request.
   - `close()` during a stalled download returns within 5 seconds, completes the future exceptionally, and delivers no callback. A second `close()` does nothing.
@@ -291,7 +297,7 @@ Decisions:
 
 **Files:** modify `README.md` (package table, new "Updater" section) and `AGENTS.md` (project shape, domain notes).
 
-- [ ] **Step 1: README.** Cover: the wiring example from the spec with calls in the right order; the config block and what each mode does; asset naming and that every declared jar must be attached to the release; that updates apply at the next restart and the first version must be installed by hand; that checks compare SHA-256 but `auto` trusts whoever can publish a release; back up the database before using `auto`; companion plugins are not updated and the host should warn.
+- [ ] **Step 1: README.** Cover: the wiring example from the spec with calls in the right order; the config block and what each mode does; asset naming and that every declared jar must be attached to the release; that updates apply at the next restart and the first version must be installed by hand; that checks compare SHA-256 but `auto` trusts whoever can publish a release; back up the database before using `auto`; pinning, its quoting, and deleting a waiting jar; rolling back by reinstalling the old jars and pinning that version; companion plugins are not updated and the host should warn.
 - [ ] **Step 2: AGENTS.md domain notes.** Add: the plugin jar is staged last because it is the commit point; `applyStagedModules()` must run before `load()`; nothing temporary goes inside Paper's update folder; waiting jars never go under `modules/`; `mode` is a `String` because YAML reads `off` as `false`.
 - [ ] **Step 3: Run** `./gradlew build publishToMavenLocal`. Expected: success. Check the published POM lists no new dependency.
 - [ ] **Step 4: Commit** `docs: document the release updater`
