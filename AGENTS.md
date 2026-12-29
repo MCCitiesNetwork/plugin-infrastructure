@@ -11,10 +11,12 @@ verified.
 - Version catalog: `gradle/libs.versions.toml`. `group`/`version` live in `gradle.properties`.
 - Source root: `src/main/java/com/minecraftcitiesnetwork/pluginInfrastructure/`
   - `modules/` — runtime module system (load/init/reload/shutdown feature jars).
+  - `updater/` — `PluginUpdater`: updates a host plugin and its modules from public GitHub releases.
   - `sql/` — `SchemaMigrator` (abstract) + `MigrationStep` for versioned schema migrations.
   - `configurate/` — `MessageContainer` plus `TypeSerializer`s for `Component` / `SimpleDateFormat`.
   - `util/` — stateless helpers (`DurationParserUtil`, `CurrencyFormatter`, `DateFormatter`).
-- Tests live in `src/test/java`, JUnit 5 with Mockito (module lifecycle) and H2 (schema migrator).
+- Tests live in `src/test/java`, JUnit 5 with Mockito (module lifecycle), H2 (schema migrator)
+  and a local HTTP server standing in for GitHub (updater).
   Migration fixtures are classpath resources under `src/test/resources/migrations/`.
 
 ## Build & verify
@@ -68,6 +70,15 @@ outcome that cannot occur.
   because they would bypass the guard. A module never cleans up its commands.
 - **`ModuleLifecycleManager` is not thread-safe.** Its state must be touched from one thread (the
   server main thread on Paper).
+- **An update's plugin jar is staged last, because it commits the update.** `StagingArea` puts modules in
+  `updates/<version>/` first and the plugin jar in Paper's update folder last, and removes them in the
+  opposite order. An interruption then leaves the old plugin with its old modules, never a new plugin
+  without its new ones. `applyStagedModules()` must run before `ModuleLifecycleManager.load()`.
+- **Mind where update files wait.** Not under the module folder: `ModuleLoader` walks it recursively and
+  would load them. Nothing temporary directly in Paper's update folder: Paper opens every file there
+  whatever its extension. It does not look into subfolders.
+- **`UpdateSettings.mode` is a `String` on purpose.** YAML reads an unquoted `off` as `false`, which
+  fails to load as an enum and takes the host's whole config with it.
 - **`SchemaMigrator` is abstract and dialect-agnostic.** It provides no SQL of its own — subclasses
   implement `bootstrapDdl()`, `selectVersion()`, `insertVersion()`. Migration resources load from a
   caller-supplied `ClassLoader` (the consuming plugin's), not this library's.
