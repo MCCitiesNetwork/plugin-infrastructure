@@ -6,7 +6,7 @@ migration** and **formatting/parsing** helpers.
 
 - **Java:** 21
 - **Server API:** Paper `1.21.8` (compile-only)
-- **Coordinates:** `com.minecraftcitiesnetwork:plugin-infrastructure:1.0.0-SNAPSHOT`
+- **Coordinates:** `com.minecraftcitiesnetwork:plugin-infrastructure:1.1.0-SNAPSHOT`
 
 ## Installation
 
@@ -20,7 +20,7 @@ repositories {
 }
 
 dependencies {
-    implementation("com.minecraftcitiesnetwork:plugin-infrastructure:1.0.0-SNAPSHOT")
+    implementation("com.minecraftcitiesnetwork:plugin-infrastructure:1.1.0-SNAPSHOT")
 }
 ```
 
